@@ -85,10 +85,10 @@ GROQ_API_KEY = "gsk_..."
 | Setting | How | Default |
 |---|---|---|
 | API key | sidebar · `GROQ_API_KEY` env var · Streamlit secrets | – |
-| Model | sidebar | `llama-3.3-70b-versatile` (smarter) / `llama-3.1-8b-instant` (faster, higher free limits) |
+| Model | sidebar — the list is loaded live from your Groq account | first available of `gpt-oss-120b`, `llama-3.3-70b-versatile`, … |
 | Database file | `FEELINGS_DB` env var | `feelings_coach.db` in the working directory |
 
-To add models, edit the `MODELS` list in `app.py`. Groq occasionally retires model IDs — check the model list in your Groq console if a call fails.
+The model dropdown is fetched live from Groq, so retired IDs disappear automatically. `FALLBACK_MODELS` in `app.py` is only used if that request fails. Reasoning models (`gpt-oss`) are run with low reasoning effort for speed.
 
 ---
 
@@ -106,9 +106,9 @@ To add models, edit the `MODELS` list in `app.py`. Groq occasionally retires mod
 | Problem | Fix |
 |---|---|
 | "Add your free Groq API key" | Enter the key in the sidebar or set `GROQ_API_KEY`. |
-| `429` / rate limit | Free tier limits apply; wait a minute or switch to `llama-3.1-8b-instant`. |
-| `model_decommissioned` / `model not found` | Update `MODELS` with a current ID from your Groq console. |
-| Empty or odd Companion replies | Switch to the 70B model; tool calling is more reliable there. |
+| `429` / rate limit | Free tier limits apply; wait a minute or pick a smaller model such as `openai/gpt-oss-20b`. |
+| `model_not_found` / decommissioned | Choose another model in the sidebar (the list refreshes every 30 minutes; restart the app to refresh sooner). |
+| Empty or odd Companion replies | Switch to a larger model; tool calling is more reliable there. |
 | Want to reset your data | Stop the app and delete `feelings_coach.db`. |
 
 ---
