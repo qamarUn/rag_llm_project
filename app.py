@@ -300,7 +300,30 @@ def set_action_done(action_id: int, done: bool) -> None:
 # ──────────────────────────────────────────────────────────────────────────────
 # 5. LLM LAYER (Groq)
 # ──────────────────────────────────────────────────────────────────────────────
-MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+# Groq retires model IDs regularly, so the sidebar loads the live list from your account.
+# This fallback is only used if that request fails.
+FALLBACK_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"]
+PREFERRED = ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "openai/gpt-oss-20b", "llama-3.1-8b-instant"]
+NON_CHAT = ("whisper", "tts", "orpheus", "guard", "safeguard", "compound", "embed")
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_models(api_key: str) -> list[str]:
+    """Ask Groq which chat models this key can use right now."""
+    if not api_key:
+        return FALLBACK_MODELS
+    try:
+        ids = [m.id for m in Groq(api_key=api_key).models.list().data]
+        ids = [i for i in ids if not any(x in i.lower() for x in NON_CHAT)]
+        ids.sort(key=lambda i: (PREFERRED.index(i) if i in PREFERRED else len(PREFERRED), i))
+        return ids or FALLBACK_MODELS
+    except Exception:
+        return FALLBACK_MODELS
+
+
+def chat_extra() -> dict:
+    """Reasoning models (gpt-oss) think before answering; keep that short for speed and token budget."""
+    return {"extra_body": {"reasoning_effort": "low"}} if "gpt-oss" in model_name() else {}
 
 
 def get_api_key() -> str:
@@ -319,17 +342,17 @@ def get_client() -> Groq | None:
 
 
 def model_name() -> str:
-    return st.session_state.get("model", MODELS[0])
+    return st.session_state.get("model") or FALLBACK_MODELS[0]
 
 
-def llm_json(system: str, user: str, temperature: float = 0.3, max_tokens: int = 1400) -> dict:
+def llm_json(system: str, user: str, temperature: float = 0.3, max_tokens: int = 3000) -> dict:
     client = get_client()
     resp = client.chat.completions.create(
         model=model_name(),
         messages=[{"role": "system", "content": system + "\nRespond with a single valid JSON object only."},
                   {"role": "user", "content": user}],
         temperature=temperature, max_tokens=max_tokens,
-        response_format={"type": "json_object"},
+        response_format={"type": "json_object"}, **chat_extra(),
     )
     return json.loads(resp.choices[0].message.content)
 
@@ -386,7 +409,7 @@ def run_coach(situation: str, path: tuple, intensity: int, behavior: str) -> dic
     user = (f"Situation: {situation}\nFeeling (wheel): {core} > {sec} > {ter}\nIntensity: {intensity}/10\n"
             f"Behaviour they want to change/improve: {behavior or 'not specified'}\n"
             f"Candidate technique ids: {cands}\nCore-emotion need hint: {NEEDS[core]}")
-    plan = llm_json(COACH_SYSTEM, user, temperature=0.4, max_tokens=1600)
+    plan = llm_json(COACH_SYSTEM, user, temperature=0.4, max_tokens=3500)
     if plan.get("technique_id") not in TECHNIQUES:
         plan["technique_id"] = cands[0]
     return plan
@@ -398,7 +421,7 @@ def run_reflection(rows: list[dict]) -> str:
                f"{(r['situation'] or '')[:140]} | change: {(r['behavior_to_change'] or '')[:80]}" for r in rows]
     client = get_client()
     resp = client.chat.completions.create(
-        model=model_name(), temperature=0.4, max_tokens=700,
+        model=model_name(), temperature=0.4, max_tokens=1500, **chat_extra(),
         messages=[
             {"role": "system", "content":
                 "You are the Reflection Agent, an experienced therapist-coach. From the check-ins, write: "
@@ -500,7 +523,7 @@ def run_companion(history: list[dict], max_steps: int = 4) -> tuple[str, list[di
         try:
             resp = client.chat.completions.create(
                 model=model_name(), messages=msgs, tools=TOOLS, tool_choice="auto",
-                temperature=0.5, max_tokens=600)
+                temperature=0.5, max_tokens=1200, **chat_extra())
         except Exception:
             break  # some models occasionally emit malformed tool calls → fall back to plain answer
         m = resp.choices[0].message
@@ -517,7 +540,7 @@ def run_companion(history: list[dict], max_steps: int = 4) -> tuple[str, list[di
             result = dispatch_tool(tc.function.name, args)
             trace.append({"tool": tc.function.name, "args": args, "result": result})
             msgs.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(result)})
-    final = client.chat.completions.create(model=model_name(), messages=msgs, temperature=0.5, max_tokens=500)
+    final = client.chat.completions.create(model=model_name(), messages=msgs, temperature=0.5, max_tokens=1000, **chat_extra())
     return (final.choices[0].message.content or "").strip(), trace
 
 
@@ -547,6 +570,14 @@ def show_chart(fig) -> None:
         st.plotly_chart(fig, width="stretch")
     except TypeError:
         st.plotly_chart(fig, use_container_width=True)
+
+
+def llm_error(e: Exception) -> None:
+    msg = str(e)
+    if "model_not_found" in msg or "decommission" in msg:
+        st.error("This model isn't available on your Groq account any more. Pick another one in the sidebar.")
+    else:
+        st.error(f"LLM error: {msg}")
 
 
 def require_client() -> Groq:
@@ -623,7 +654,7 @@ def tab_checkin() -> None:
                 ss.nav = run_navigator(situation)
                 ss.sel_core, ss.sel_sec, ss.sel_ter = ss.nav["path"]
             except Exception as e:
-                st.error(f"LLM error: {e}")
+                llm_error(e)
 
     if ss.get("nav"):
         n = ss.nav
@@ -658,7 +689,7 @@ def tab_checkin() -> None:
                 ss.plan_ctx = dict(situation=situation, core=core, sec=sec, ter=ter,
                                    intensity=intensity, behavior=behavior)
             except Exception as e:
-                st.error(f"LLM error: {e}")
+                llm_error(e)
 
     if ss.get("plan"):
         ctx = ss.plan_ctx
@@ -702,7 +733,7 @@ def tab_companion() -> None:
             ss.chat.append({"role": "assistant", "content": reply, "trace": trace})
         except Exception as e:
             ss.chat.pop()
-            st.error(f"LLM error: {e}")
+            llm_error(e)
             return
     st.rerun()
 
@@ -740,7 +771,7 @@ def tab_progress() -> None:
                 try:
                     st.markdown(run_reflection(rows[:14]))
                 except Exception as e:
-                    st.error(f"LLM error: {e}")
+                    llm_error(e)
 
     st.markdown("### ✅ Micro-action tracker")
     actions = get_actions()
@@ -773,8 +804,12 @@ def main() -> None:
         st.title("🎡 Feelings Wheel Coach")
         st.text_input("Groq API key (free)", type="password", key="api_key",
                       help="Create one free at console.groq.com. Or set GROQ_API_KEY / Streamlit secrets.")
-        st.selectbox("Model", MODELS, key="model",
-                     help="70B is smarter; 8B is faster and has higher free-tier limits.")
+        models = fetch_models(get_api_key())
+        if st.session_state.get("model") not in models:
+            st.session_state["model"] = models[0]
+        st.selectbox("Model", models, key="model",
+                     help="Loaded live from your Groq account. Larger models are smarter; smaller ones are "
+                          "faster and have higher free-tier limits.")
         st.markdown("---")
         with st.expander("🆘 Need help right now?"):
             st.markdown("Emergency: **112** (EU) · **911** (US) · **999** (UK)  \n"
